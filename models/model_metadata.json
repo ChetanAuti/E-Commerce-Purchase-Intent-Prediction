@@ -1,0 +1,13 @@
+{
+    "model_name": "Gradient Boosting Classifier",
+    "target": "Converted",
+    "decision_threshold": 0.3,
+    "accuracy_default_threshold": 0.94,
+    "conversion_precision_default": 0.81,
+    "conversion_recall_default": 0.77,
+    "conversion_f1_default": 0.79,
+    "accuracy_optimized_threshold": 0.93,
+    "conversion_precision_optimized": 0.71,
+    "conversion_recall_optimized": 0.89,
+    "conversion_f1_optimized": 0.79
+}
