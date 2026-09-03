@@ -189,8 +189,31 @@ def run_prediction(model, threshold: float, input_df: pd.DataFrame) -> dict:
 @st.cache_resource(show_spinner=False)
 def get_shap_explainer(_model):
     """Build a SHAP explainer for the trained pipeline (cached across runs)."""
+    if not SHAP_AVAILABLE:
+        return None
+    
     try:
-        return shap.Explainer(_model.predict_proba, feature_names=ALL_FEATURES)
+        from sklearn.pipeline import Pipeline
+        
+        # Extract the Gradient Boosting estimator from the pipeline
+        if isinstance(_model, Pipeline):
+            final_estimator = _model.named_steps.get('model') or _model.steps[-1][1]
+            preprocessor = _model.named_steps.get('preprocessor') or _model[:-1]
+            
+            # Use TreeExplainer which works well with tree-based models
+            explainer = shap.TreeExplainer(final_estimator)
+            
+            # Store preprocessor reference for later use
+            explainer._preprocessor = preprocessor
+            explainer._is_pipeline = True
+            return explainer
+        else:
+            # Fallback for non-pipeline models
+            try:
+                return shap.TreeExplainer(_model)
+            except Exception:
+                return None
+                
     except Exception:
         return None
 
@@ -228,19 +251,69 @@ def render_explainability_section(model, input_df: pd.DataFrame):
             return
 
         with st.spinner("Computing SHAP values for this prediction..."):
-            shap_values = explainer(input_df)
+            # Check if we need to preprocess the data for TreeExplainer
+            if hasattr(explainer, '_is_pipeline') and explainer._is_pipeline:
+                # Preprocess the input using the pipeline's preprocessor
+                X_processed = explainer._preprocessor.transform(input_df)
+                # Convert to DataFrame for TreeExplainer
+                X_processed_df = pd.DataFrame(X_processed)
+                shap_values = explainer(X_processed_df)
+            else:
+                # For non-pipeline models, use raw input
+                shap_values = explainer(input_df)
 
-        # Handle binary classification output shape (n_samples, n_features, n_classes)
+        # Handle binary classification output shape
         values = shap_values.values
         if values.ndim == 3:
+            # Shape (n_samples, n_features, n_classes)
             values = values[0, :, 1]  # contribution toward the "Converted" class
         else:
+            # Shape (n_samples, n_features)
             values = values[0]
 
+        # Map preprocessed feature SHAP values back to original features
+        # The preprocessor transforms expand categorical features, so we need to map them back
+        shap_contributions = {}
+        
+        if hasattr(explainer, '_is_pipeline') and explainer._is_pipeline:
+            # Get the column transformer from preprocessor
+            preprocessor = explainer._preprocessor
+            
+            # For numerical features, SHAP values map directly
+            numerical_cols = NUMERICAL_FEATURES
+            for i, feature in enumerate(numerical_cols):
+                if i < len(values):
+                    shap_contributions[feature] = values[i]
+            
+            # For categorical features, sum their one-hot encoded contributions
+            categorical_cols = CATEGORICAL_FEATURES
+            categorical_start_idx = len(numerical_cols)
+            
+            # Count expected one-hot features per categorical column
+            # Month (12), VisitorType (3), Weekend (2) = 17 total
+            month_features = 12
+            visitor_type_features = 3
+            weekend_features = 1  # Binary
+            
+            month_end = categorical_start_idx + month_features
+            visitor_end = month_end + visitor_type_features
+            weekend_end = visitor_end + weekend_features
+            
+            # Sum one-hot contributions
+            shap_contributions['Month'] = float(np.sum(values[categorical_start_idx:month_end]))
+            shap_contributions['VisitorType'] = float(np.sum(values[month_end:visitor_end]))
+            shap_contributions['Weekend'] = float(values[visitor_end]) if visitor_end < len(values) else 0.0
+        else:
+            # For non-pipeline models, map directly
+            for i, feature in enumerate(ALL_FEATURES):
+                if i < len(values):
+                    shap_contributions[feature] = values[i]
+
         contrib_df = pd.DataFrame({
-            "Feature": ALL_FEATURES,
-            "Input Value": input_df.iloc[0].values,
-            "SHAP Contribution": values,
+            "Feature": list(shap_contributions.keys()),
+            "Input Value": [input_df[f].iloc[0] if f in input_df.columns else "N/A" 
+                           for f in shap_contributions.keys()],
+            "SHAP Contribution": list(shap_contributions.values()),
         }).sort_values("SHAP Contribution", key=abs, ascending=False)
 
         st.markdown("**Feature contributions for this specific prediction:**")
